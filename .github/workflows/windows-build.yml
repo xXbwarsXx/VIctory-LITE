@@ -1,0 +1,98 @@
+name: Windows build
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_diagnostics:
+        description: "Also build the diagnostics executable"
+        required: true
+        default: true
+        type: boolean
+  push:
+    branches:
+      - main
+    paths:
+      - "**/*.rs"
+      - "**/*.toml"
+      - ".github/workflows/windows-build.yml"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "rust-toolchain.toml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build Windows x64 (MSVC)
+    runs-on: windows-2022
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install MSVC x64 environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Show toolchain versions
+        shell: pwsh
+        run: |
+          rustc --version
+          cargo --version
+          cl 2>&1 | Select-Object -First 1
+
+      - name: Cache Cargo build data
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~\AppData\Local\cargo\registry
+            ~\AppData\Local\cargo\git
+            target
+          key: ${{ runner.os }}-msvc-cargo-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-msvc-cargo-
+
+      - name: Build release executable
+        shell: pwsh
+        run: cargo build --locked --release -p victory
+
+      - name: Build diagnostics executable
+        if: github.event_name != 'workflow_dispatch' || inputs.build_diagnostics
+        shell: pwsh
+        run: cargo build --locked --profile diag -p victory --features diagnostics
+
+      - name: Prepare artifact
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path artifacts\release | Out-Null
+          Copy-Item target\release\victory.exe artifacts\release\victory.exe
+
+          if (Test-Path target\release\D3D12) {
+            Copy-Item target\release\D3D12 artifacts\release\D3D12 -Recurse
+          }
+
+          if (Test-Path target\diag\victory.exe) {
+            New-Item -ItemType Directory -Force -Path artifacts\diagnostics | Out-Null
+            Copy-Item target\diag\victory.exe artifacts\diagnostics\victory.exe
+          }
+
+          Copy-Item Play-4GB-VRAM.cmd artifacts\release\Play-4GB-VRAM.cmd
+          Get-ChildItem artifacts -Recurse | Select-Object FullName, Length
+
+      - name: Upload Windows binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: VIctory-LITE-Windows-x64-${{ github.sha }}
+          path: artifacts
+          if-no-files-found: error
+          retention-days: 14
